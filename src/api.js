@@ -3,7 +3,7 @@
 
 const METHODS = [
   'getSettings', 'setSetting', 'listProducts', 'saveProduct', 'setProductActive',
-  'addStock', 'listStockIn', 'recordSale', 'listSales', 'markSalePaid', 'deleteSale',
+  'addStock', 'listStockIn', 'updateStock', 'deleteStock', 'recordReturn', 'setPin', 'recordSale', 'listSales', 'markSalePaid', 'deleteSale',
   'listCustomers', 'getDashboard', 'runBackup', 'dbLocation',
 ];
 

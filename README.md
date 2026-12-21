@@ -9,11 +9,16 @@ It works fully offline, and all data stays on the shop computer in one database 
 | --- | --- |
 | **Dashboard** | Today's and this month's sales and profit, stock value, money owed, items to restock, slow movers, sales by category and by channel, recent sales |
 | **Record sale** | Tap items, set quantities, pick payment and channel, add the customer, save. Stock goes down automatically |
-| **Stock in** | Record new deliveries. Stock goes up and the item's cost price is updated |
+| **Stock in** | Record new deliveries. Stock goes up and the item's cost price is updated. Correct or delete a delivery entered by mistake |
 | **Products** | Add and edit items, with prices, margins, stock and status. Codes are made automatically (DR-001, HR-002 …) |
-| **Sales** | Every sale, with profit. Mark credit sales as paid, or delete a mistake (stock is put back) |
+| **Sales** | Every sale, with profit. Mark credit sales as paid, record **returns** (refund, and put the item back on the shelf or mark it damaged), or delete a mistake (stock is put back) |
 | **Customers** | Who buys, how often and how much, and who owes. Copy all phone numbers for a WhatsApp broadcast |
-| **Settings** | Shop name, currency symbol, the slow-mover rule (default 45 days), and the backup folder |
+| **Settings** | Shop name, currency symbol, the slow-mover rule (default 45 days), the backup folder, and an optional **PIN** |
+
+**PIN:** when a PIN is set, deleting a sale, recording a refund, and correcting or deleting a delivery all ask for it. Recording sales and stock does not.
+The PIN is stored only as a salted scrypt hash, never as typed. If it's forgotten, there is no reset yet. Keep it written down somewhere safe.
+
+**Returns:** a refund counts on the day the item comes back, so this month's sales and profit go down by the refund. Items put back on the shelf return to stock (and their cost comes back into profit); damaged ones don't. For an exchange, record the return and then a new sale.
 
 **Status rules:** *Out of stock* (0 left), *Restock soon* (at or below the item's reorder level), *Slow mover* (no sale for 45+ days).
 
@@ -84,10 +89,15 @@ tools/
 The database uses SQLite through `sql.js`, so nothing needs compiling on Windows.
 To add a category, payment method or channel, change the lists at the top of `electron/db.js` **and** in `src/format.js`.
 
+## Version history
+
+- **0.2.0**: returns and refunds; correct or delete deliveries (never below what's been sold); optional PIN for sensitive actions; in-app confirm boxes.
+- **0.1.0**: dashboard, record sale, stock in, products, sales, customers, settings, backups.
+
 ## Ideas for next versions
 
 - Printed or WhatsApp receipts
 - Product photos on the sale screen
 - Monthly report you can print or save as PDF
 - Sizes and colours for each item
-- A password so only she can delete sales
+- A way to reset a forgotten PIN

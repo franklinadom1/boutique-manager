@@ -8,6 +8,7 @@ import Products from './pages/Products.jsx';
 import Sales from './pages/Sales.jsx';
 import Customers from './pages/Customers.jsx';
 import Settings from './pages/Settings.jsx';
+import { ConfirmProvider } from './confirm.jsx';
 
 const PAGES = [
   ['dashboard', 'Dashboard', Dashboard],
@@ -55,6 +56,7 @@ export default function App() {
   const b = backupStatus(settings);
 
   return (
+    <ConfirmProvider hasPin={settings.has_pin}>
     <div className="app" style={{ '--accent': settings.accent || '#7a2e5c' }}>
       <aside className="sidebar">
         <div className="brand">
@@ -82,5 +84,6 @@ export default function App() {
         <Current key={page} go={setPage} settings={settings} reloadSettings={loadSettings} />
       </main>
     </div>
+    </ConfirmProvider>
   );
 }

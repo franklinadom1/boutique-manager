@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import api from '../api.js';
 import { money, qty, statusClass, CATEGORIES, UNITS } from '../format.js';
+import { useConfirm } from '../confirm.jsx';
 
 const blank = { id: null, name: '', category: 'Dresses', unit: 'piece', cost_price: '', sell_price: '', reorder_level: 2 };
 
@@ -11,6 +12,7 @@ export default function Products({ go }) {
   const [status, setStatus] = useState('');
   const [form, setForm] = useState(null);
   const [msg, setMsg] = useState(null);
+  const ask = useConfirm();
 
   const load = () => api.listProducts().then(setProducts).catch((e) => setMsg({ type: 'error', text: e.message }));
   useEffect(() => { load(); }, []);
@@ -28,8 +30,14 @@ export default function Products({ go }) {
     }
   };
   const hide = async (p) => {
-    if (!window.confirm(`Hide ${p.name}? It will no longer show in sales, but its past sales stay in your records.`)) return;
-    await api.setProductActive(p.id, false);
+    const ok = await ask({
+      title: `Hide ${p.name}?`,
+      message: 'It will no longer show when recording sales or stock. Its past sales stay in your records.',
+      confirmLabel: 'Hide item',
+      usePin: false,
+      action: () => api.setProductActive(p.id, false),
+    });
+    if (!ok) return;
     setForm(null);
     load();
   };

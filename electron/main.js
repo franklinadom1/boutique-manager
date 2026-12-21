@@ -56,11 +56,15 @@ function registerHandlers() {
 
   handle('stock:add', (entry) => db.addStock(entry));
   handle('stock:list', (limit) => db.listStockIn(limit));
+  handle('stock:update', (id, fields, pin) => db.updateStock(id, fields, pin));
+  handle('stock:delete', (id, pin) => db.deleteStock(id, pin));
 
   handle('sales:record', (sale) => db.recordSale(sale));
   handle('sales:list', (opts) => db.listSales(opts));
   handle('sales:markPaid', (id, payment) => db.markSalePaid(id, payment));
-  handle('sales:delete', (id) => db.deleteSale(id));
+  handle('sales:delete', (id, pin) => db.deleteSale(id, pin));
+  handle('returns:record', (entry, pin) => db.recordReturn(entry, pin));
+  handle('pin:set', (newPin, currentPin) => db.setPin(newPin, currentPin));
 
   handle('customers:list', () => db.listCustomers());
   handle('dashboard:get', () => db.dashboard());
