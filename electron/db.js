@@ -1,0 +1,389 @@
+// Boutique Manager database layer.
+// Uses SQLite (via sql.js, so no native build tools are needed on the shop computer).
+// The whole database lives in one file; every change is written straight back to disk.
+
+const fs = require('fs');
+const path = require('path');
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
+CREATE TABLE IF NOT EXISTS products (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  code          TEXT NOT NULL UNIQUE,
+  name          TEXT NOT NULL,
+  category      TEXT NOT NULL,
+  unit          TEXT NOT NULL DEFAULT 'piece',
+  cost_price    REAL NOT NULL DEFAULT 0,
+  sell_price    REAL NOT NULL DEFAULT 0,
+  reorder_level INTEGER NOT NULL DEFAULT 2,
+  active        INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS stock_in (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  date       TEXT NOT NULL,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  qty        REAL NOT NULL CHECK (qty > 0),
+  unit_cost  REAL NOT NULL DEFAULT 0,
+  supplier   TEXT,
+  notes      TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS customers (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT,
+  phone      TEXT UNIQUE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS sales (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  date        TEXT NOT NULL,
+  payment     TEXT NOT NULL,
+  channel     TEXT NOT NULL,
+  customer_id INTEGER REFERENCES customers(id),
+  subtotal    REAL NOT NULL,
+  discount    REAL NOT NULL DEFAULT 0,
+  total       REAL NOT NULL,
+  paid        INTEGER NOT NULL DEFAULT 1,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS sale_items (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  sale_id    INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  qty        REAL NOT NULL CHECK (qty > 0),
+  unit_price REAL NOT NULL,
+  unit_cost  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stock_in_product ON stock_in(product_id);
+CREATE INDEX IF NOT EXISTS idx_sale_items_product ON sale_items(product_id);
+CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);
+`;
+
+const CATEGORIES = ['Dresses', 'Clothes', 'Shoes', 'Jewelry', 'Trouser materials', 'Hair', 'Bags'];
+const PAYMENTS = ['Cash', 'Transfer', 'POS / Card', 'Owes (credit)'];
+const CHANNELS = ['Shop', 'WhatsApp', 'Instagram', 'TikTok', 'Market'];
+const DEFAULT_SETTINGS = { shop_name: 'My Boutique', owner_name: 'Auntie', slow_days: '45', currency: '' };
+
+function today(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+class BoutiqueDB {
+  constructor(SQL, filePath) {
+    this.filePath = filePath;
+    const exists = filePath && fs.existsSync(filePath);
+    this.db = exists ? new SQL.Database(fs.readFileSync(filePath)) : new SQL.Database();
+    this.db.run('PRAGMA foreign_keys = ON;');
+    this.db.exec(SCHEMA);
+    for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
+      this.db.run('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)', [k, v]);
+    }
+    this.save();
+  }
+
+  // ---------- low-level helpers ----------
+  all(sql, params = []) {
+    const stmt = this.db.prepare(sql);
+    try {
+      stmt.bind(params);
+      const rows = [];
+      while (stmt.step()) rows.push(stmt.getAsObject());
+      return rows;
+    } finally {
+      stmt.free();
+    }
+  }
+  get(sql, params = []) {
+    return this.all(sql, params)[0];
+  }
+  run(sql, params = []) {
+    this.db.run(sql, params);
+    return this.get('SELECT last_insert_rowid() AS id').id;
+  }
+  transaction(fn) {
+    this.db.exec('BEGIN');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      this.save();
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+  save() {
+    if (!this.filePath) return;
+    const tmp = this.filePath + '.tmp';
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    fs.writeFileSync(tmp, Buffer.from(this.db.export()));
+    fs.renameSync(tmp, this.filePath);
+  }
+  backupTo(folder) {
+    this.save();
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    const target = path.join(folder, `boutique-backup-${stamp}.db`);
+    fs.copyFileSync(this.filePath, target);
+    this.setSetting('last_backup', new Date().toISOString());
+    this.setSetting('backup_folder', folder);
+    return target;
+  }
+
+  // ---------- settings ----------
+  getSettings() {
+    const out = {};
+    for (const r of this.all('SELECT key, value FROM settings')) out[r.key] = r.value;
+    return out;
+  }
+  setSetting(key, value) {
+    this.db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, String(value)]);
+    this.save();
+  }
+
+  // ---------- products ----------
+  listProducts({ includeInactive = false } = {}) {
+    const slowDays = Number(this.getSettings().slow_days) || 45;
+    const rows = this.all(
+      `SELECT p.*,
+         COALESCE((SELECT SUM(qty) FROM stock_in WHERE product_id = p.id), 0) AS stocked,
+         COALESCE((SELECT SUM(qty) FROM sale_items WHERE product_id = p.id), 0) AS sold,
+         (SELECT MAX(s.date) FROM sale_items si JOIN sales s ON s.id = si.sale_id WHERE si.product_id = p.id) AS last_sold,
+         (SELECT MIN(date) FROM stock_in WHERE product_id = p.id) AS first_stocked
+       FROM products p
+       ${includeInactive ? '' : 'WHERE p.active = 1'}
+       ORDER BY p.category, p.name`
+    );
+    const now = new Date(today() + 'T00:00:00');
+    return rows.map((p) => {
+      const in_stock = round2(p.stocked - p.sold);
+      const since = p.last_sold || p.first_stocked;
+      const days_idle = since ? Math.round((now - new Date(since + 'T00:00:00')) / 86400000) : null;
+      let status = 'OK';
+      if (p.stocked === 0) status = 'Not stocked yet';
+      else if (in_stock <= 0) status = 'Out of stock';
+      else if (in_stock <= p.reorder_level) status = 'Restock soon';
+      else if (days_idle !== null && days_idle > slowDays) status = 'Slow mover';
+      return {
+        ...p,
+        in_stock,
+        days_idle,
+        status,
+        margin: p.sell_price > 0 ? (p.sell_price - p.cost_price) / p.sell_price : null,
+        stock_value: round2(Math.max(in_stock, 0) * p.cost_price),
+      };
+    });
+  }
+  getProduct(id) {
+    return this.listProducts({ includeInactive: true }).find((p) => p.id === id);
+  }
+  nextCode(category) {
+    const prefix = ({ Dresses: 'DR', Clothes: 'CL', Shoes: 'SH', Jewelry: 'JW', 'Trouser materials': 'TM', Hair: 'HR', Bags: 'BG' })[category] || 'IT';
+    const rows = this.all('SELECT code FROM products WHERE code LIKE ?', [prefix + '-%']);
+    const max = rows.reduce((m, r) => Math.max(m, parseInt(r.code.split('-')[1], 10) || 0), 0);
+    return `${prefix}-${String(max + 1).padStart(3, '0')}`;
+  }
+  saveProduct(p) {
+    const name = String(p.name || '').trim();
+    if (!name) throw new Error('Please give the item a name.');
+    if (!CATEGORIES.includes(p.category)) throw new Error('Please choose a category.');
+    const sell = Number(p.sell_price);
+    const cost = Number(p.cost_price);
+    if (!(sell >= 0) || !(cost >= 0)) throw new Error('Prices must be numbers of 0 or more.');
+    const fields = [name, p.category, p.unit || 'piece', cost, sell, Math.max(0, parseInt(p.reorder_level, 10) || 0)];
+    if (p.id) {
+      this.db.run('UPDATE products SET name=?, category=?, unit=?, cost_price=?, sell_price=?, reorder_level=? WHERE id=?', [...fields, p.id]);
+      this.save();
+      return p.id;
+    }
+    const code = (p.code && String(p.code).trim().toUpperCase()) || this.nextCode(p.category);
+    if (this.get('SELECT id FROM products WHERE code = ?', [code])) throw new Error(`The code ${code} is already used.`);
+    const id = this.run('INSERT INTO products (code, name, category, unit, cost_price, sell_price, reorder_level) VALUES (?,?,?,?,?,?,?)', [code, ...fields]);
+    this.save();
+    return id;
+  }
+  setProductActive(id, active) {
+    this.db.run('UPDATE products SET active = ? WHERE id = ?', [active ? 1 : 0, id]);
+    this.save();
+  }
+
+  // ---------- stock in ----------
+  addStock({ product_id, qty, unit_cost, supplier, notes, date, update_cost = true }) {
+    const product = this.get('SELECT * FROM products WHERE id = ?', [product_id]);
+    if (!product) throw new Error('Choose an item first.');
+    const q = Number(qty);
+    if (!(q > 0)) throw new Error('Quantity must be more than 0.');
+    const cost = unit_cost === '' || unit_cost == null ? product.cost_price : Number(unit_cost);
+    return this.transaction(() => {
+      const id = this.run('INSERT INTO stock_in (date, product_id, qty, unit_cost, supplier, notes) VALUES (?,?,?,?,?,?)', [date || today(), product_id, q, cost, supplier || null, notes || null]);
+      if (update_cost && cost !== product.cost_price) {
+        this.db.run('UPDATE products SET cost_price = ? WHERE id = ?', [cost, product_id]);
+      }
+      return id;
+    });
+  }
+  listStockIn(limit = 50) {
+    return this.all(
+      `SELECT si.*, p.name, p.code, p.unit, ROUND(si.qty * si.unit_cost, 2) AS total_cost
+       FROM stock_in si JOIN products p ON p.id = si.product_id
+       ORDER BY si.date DESC, si.id DESC LIMIT ?`,
+      [limit]
+    );
+  }
+
+  // ---------- customers ----------
+  findOrCreateCustomer(name, phone) {
+    name = (name || '').trim();
+    phone = (phone || '').replace(/[^\d+]/g, '');
+    if (!name && !phone) return null;
+    if (phone) {
+      const existing = this.get('SELECT * FROM customers WHERE phone = ?', [phone]);
+      if (existing) {
+        if (name && name !== existing.name) this.db.run('UPDATE customers SET name = ? WHERE id = ?', [name, existing.id]);
+        return existing.id;
+      }
+      return this.run('INSERT INTO customers (name, phone) VALUES (?, ?)', [name || null, phone]);
+    }
+    const byName = this.get('SELECT id FROM customers WHERE name = ? AND phone IS NULL', [name]);
+    return byName ? byName.id : this.run('INSERT INTO customers (name) VALUES (?)', [name]);
+  }
+  listCustomers() {
+    return this.all(
+      `SELECT c.*, COUNT(s.id) AS visits, COALESCE(SUM(s.total), 0) AS spent, MAX(s.date) AS last_visit,
+         COALESCE(SUM(CASE WHEN s.paid = 0 THEN s.total ELSE 0 END), 0) AS owes
+       FROM customers c LEFT JOIN sales s ON s.customer_id = c.id
+       GROUP BY c.id ORDER BY last_visit DESC`
+    );
+  }
+
+  // ---------- sales ----------
+  recordSale({ items, payment, channel, customer_name, customer_phone, discount = 0, date }) {
+    if (!Array.isArray(items) || items.length === 0) throw new Error('Add at least one item to the sale.');
+    if (!PAYMENTS.includes(payment)) throw new Error('Choose how the customer paid.');
+    if (!CHANNELS.includes(channel)) throw new Error('Choose where the sale came from.');
+    const stock = new Map(this.listProducts({ includeInactive: true }).map((p) => [p.id, p]));
+    const lines = items.map((it) => {
+      const p = stock.get(it.product_id);
+      if (!p) throw new Error('One of the items no longer exists.');
+      const qty = Number(it.qty);
+      if (!(qty > 0)) throw new Error(`Check the quantity for ${p.name}.`);
+      if (qty > p.in_stock) throw new Error(`Only ${p.in_stock} ${p.name} left in stock.`);
+      const unit_price = it.unit_price == null || it.unit_price === '' ? p.sell_price : Number(it.unit_price);
+      return { product_id: p.id, qty, unit_price, unit_cost: p.cost_price };
+    });
+    const subtotal = round2(lines.reduce((t, l) => t + l.qty * l.unit_price, 0));
+    const disc = Math.min(Math.max(round2(discount), 0), subtotal);
+    const total = round2(subtotal - disc);
+    return this.transaction(() => {
+      const customer_id = this.findOrCreateCustomer(customer_name, customer_phone);
+      if (payment === 'Owes (credit)' && !customer_id) throw new Error('For a credit sale, add the customer’s name or phone so you know who owes.');
+      const sale_id = this.run(
+        'INSERT INTO sales (date, payment, channel, customer_id, subtotal, discount, total, paid) VALUES (?,?,?,?,?,?,?,?)',
+        [date || today(), payment, channel, customer_id, subtotal, disc, total, payment === 'Owes (credit)' ? 0 : 1]
+      );
+      for (const l of lines) {
+        this.db.run('INSERT INTO sale_items (sale_id, product_id, qty, unit_price, unit_cost) VALUES (?,?,?,?,?)', [sale_id, l.product_id, l.qty, l.unit_price, l.unit_cost]);
+      }
+      return { sale_id, total };
+    });
+  }
+  markSalePaid(sale_id, payment) {
+    if (!PAYMENTS.includes(payment) || payment === 'Owes (credit)') throw new Error('Choose how it was paid.');
+    this.db.run('UPDATE sales SET paid = 1, payment = ? WHERE id = ?', [payment, sale_id]);
+    this.save();
+  }
+  deleteSale(sale_id) {
+    this.transaction(() => {
+      this.db.run('DELETE FROM sale_items WHERE sale_id = ?', [sale_id]);
+      this.db.run('DELETE FROM sales WHERE id = ?', [sale_id]);
+    });
+  }
+  listSales({ limit = 50, from, to } = {}) {
+    const where = [];
+    const params = [];
+    if (from) { where.push('s.date >= ?'); params.push(from); }
+    if (to) { where.push('s.date <= ?'); params.push(to); }
+    const sales = this.all(
+      `SELECT s.*, c.name AS customer_name, c.phone AS customer_phone,
+         ROUND(s.total - COALESCE((SELECT SUM(qty * unit_cost) FROM sale_items WHERE sale_id = s.id), 0), 2) AS profit
+       FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY s.date DESC, s.id DESC LIMIT ?`,
+      [...params, limit]
+    );
+    for (const s of sales) {
+      s.items = this.all(
+        `SELECT si.*, p.name, p.code, p.unit FROM sale_items si JOIN products p ON p.id = si.product_id WHERE si.sale_id = ?`,
+        [s.id]
+      );
+    }
+    return sales;
+  }
+
+  // ---------- dashboard ----------
+  dashboard(refDate = today()) {
+    const monthStart = refDate.slice(0, 8) + '01';
+    const month = this.get(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(total), 0) AS sales FROM sales WHERE date >= ? AND date <= ?`,
+      [monthStart, refDate]
+    );
+    const monthCost = this.get(
+      `SELECT COALESCE(SUM(si.qty * si.unit_cost), 0) AS cost FROM sale_items si JOIN sales s ON s.id = si.sale_id WHERE s.date >= ? AND s.date <= ?`,
+      [monthStart, refDate]
+    );
+    const todayRow = this.get(`SELECT COUNT(*) AS count, COALESCE(SUM(total), 0) AS sales FROM sales WHERE date = ?`, [refDate]);
+    const owed = this.get(`SELECT COUNT(*) AS count, COALESCE(SUM(total), 0) AS amount FROM sales WHERE paid = 0`);
+    const products = this.listProducts();
+    const stockValue = round2(products.reduce((t, p) => t + p.stock_value, 0));
+    const itemsInStock = round2(products.reduce((t, p) => t + Math.max(p.in_stock, 0), 0));
+    const attention = products
+      .filter((p) => ['Out of stock', 'Restock soon', 'Slow mover'].includes(p.status))
+      .sort((a, b) => ['Out of stock', 'Restock soon', 'Slow mover'].indexOf(a.status) - ['Out of stock', 'Restock soon', 'Slow mover'].indexOf(b.status));
+
+    // Sales by category and channel for the current month; each line's share of any discount is taken off.
+    const lines = this.all(
+      `SELECT p.category, s.channel, si.qty, si.unit_price, si.unit_cost, s.subtotal, s.total
+       FROM sale_items si JOIN sales s ON s.id = si.sale_id JOIN products p ON p.id = si.product_id
+       WHERE s.date >= ? AND s.date <= ?`,
+      [monthStart, refDate]
+    );
+    const byCategory = Object.fromEntries(CATEGORIES.map((c) => [c, { category: c, units: 0, sales: 0, profit: 0 }]));
+    const byChannel = Object.fromEntries(CHANNELS.map((c) => [c, { channel: c, sales: 0, profit: 0 }]));
+    for (const l of lines) {
+      const factor = l.subtotal > 0 ? l.total / l.subtotal : 0;
+      const value = l.qty * l.unit_price * factor;
+      const profit = value - l.qty * l.unit_cost;
+      const cat = byCategory[l.category] || (byCategory[l.category] = { category: l.category, units: 0, sales: 0, profit: 0 });
+      cat.units += l.qty; cat.sales += value; cat.profit += profit;
+      const ch = byChannel[l.channel] || (byChannel[l.channel] = { channel: l.channel, sales: 0, profit: 0 });
+      ch.sales += value; ch.profit += profit;
+    }
+    const tidy = (o) => Object.values(o).map((r) => ({ ...r, sales: round2(r.sales), profit: round2(r.profit) })).sort((a, b) => b.sales - a.sales);
+
+    return {
+      date: refDate,
+      today: { count: todayRow.count, sales: round2(todayRow.sales) },
+      month: { count: month.count, sales: round2(month.sales), profit: round2(month.sales - monthCost.cost) },
+      stock: { value: stockValue, items: itemsInStock },
+      owed: { count: owed.count, amount: round2(owed.amount) },
+      attention,
+      byCategory: tidy(byCategory),
+      byChannel: tidy(byChannel),
+      recentSales: this.listSales({ limit: 6 }),
+      settings: this.getSettings(),
+    };
+  }
+}
+
+async function openDatabase(filePath, initSqlJs = require('sql.js')) {
+  const wasmBinary = fs.readFileSync(require.resolve('sql.js/dist/sql-wasm.wasm'));
+  const SQL = await initSqlJs({ wasmBinary });
+  return new BoutiqueDB(SQL, filePath);
+}
+
+module.exports = { openDatabase, BoutiqueDB, CATEGORIES, PAYMENTS, CHANNELS, today };

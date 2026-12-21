@@ -1,0 +1,93 @@
+# Boutique Manager
+
+A desktop app for keeping track of stock and sales in a clothing boutique: dresses, clothes, shoes, jewelry, trouser materials, hair and bags.
+It works fully offline, and all data stays on the shop computer in one database file.
+
+## What it does
+
+| Screen | What it's for |
+| --- | --- |
+| **Dashboard** | Today's and this month's sales and profit, stock value, money owed, items to restock, slow movers, sales by category and by channel, recent sales |
+| **Record sale** | Tap items, set quantities, pick payment and channel, add the customer, save. Stock goes down automatically |
+| **Stock in** | Record new deliveries. Stock goes up and the item's cost price is updated |
+| **Products** | Add and edit items, with prices, margins, stock and status. Codes are made automatically (DR-001, HR-002 …) |
+| **Sales** | Every sale, with profit. Mark credit sales as paid, or delete a mistake (stock is put back) |
+| **Customers** | Who buys, how often and how much, and who owes. Copy all phone numbers for a WhatsApp broadcast |
+| **Settings** | Shop name, currency symbol, the slow-mover rule (default 45 days), and the backup folder |
+
+**Status rules:** *Out of stock* (0 left), *Restock soon* (at or below the item's reorder level), *Slow mover* (no sale for 45+ days).
+
+## Running it on your computer (for you, the developer)
+
+You need **Node.js 20 or newer** from https://nodejs.org (the LTS version is fine).
+
+```bash
+npm install          # first time only, downloads everything (takes a few minutes)
+npm run dev          # opens the app with live reload while you edit the code
+```
+
+Other commands:
+
+```bash
+npm test                 # runs the database tests
+npm run start            # builds and opens the app once, like the real thing
+npm run preview:browser  # runs the screens in a web browser with example data: open http://localhost:4173
+```
+
+## Making the installer for the shop computer
+
+On a **Windows** computer:
+
+```bash
+npm install
+npm run dist
+```
+
+This creates `release/Boutique Manager Setup 0.1.0.exe`. Copy it to the shop computer on a USB stick and double-click it. It adds a desktop shortcut.
+(Use `npm run dist:mac` on a Mac for a Mac version.)
+
+Windows may show a "Windows protected your PC" warning because the app isn't signed. Click **More info → Run anyway**.
+
+## First day at the shop
+
+1. Open **Settings**: set the shop name, her name, and the currency symbol (₦, $, £ …).
+2. In **Settings → Backups**, choose a USB stick or a Google Drive or OneDrive folder. The app backs up there every time it closes, and when she presses **Back up now**.
+3. On **Products**, add every item with its selling price, cost price and "reorder when down to" number.
+4. Count what's on the shelves and enter it on **Stock in** (one entry per item, today's date).
+5. From then on: **Record sale** for every sale, **Stock in** for every delivery.
+
+## Where the data lives
+
+- Windows: `C:\Users\<name>\AppData\Roaming\Boutique Manager\boutique.db`
+- Mac: `~/Library/Application Support/Boutique Manager/boutique.db`
+
+The exact path is shown at the bottom of Settings. A backup file can be opened by copying it over `boutique.db` while the app is closed.
+
+## How the code is organised
+
+```
+electron/
+  main.js      starts the app window and connects screens to the database
+  preload.js   the safe bridge: exposes window.api to the screens
+  db.js        all the database tables and business rules (stock, status, profit, dashboard)
+src/
+  App.jsx      side menu and page switching
+  pages/       one file per screen
+  format.js    money, dates, units, and the lists of categories, payments and channels
+  styles.css   all the styling
+tests/
+  db.test.js   tests for the database rules
+tools/
+  preview-server.js   runs the screens in a browser with example data
+```
+
+The database uses SQLite through `sql.js`, so nothing needs compiling on Windows.
+To add a category, payment method or channel, change the lists at the top of `electron/db.js` **and** in `src/format.js`.
+
+## Ideas for next versions
+
+- Printed or WhatsApp receipts
+- Product photos on the sale screen
+- Monthly report you can print or save as PDF
+- Sizes and colours for each item
+- A password so only she can delete sales
