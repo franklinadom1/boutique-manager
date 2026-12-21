@@ -168,3 +168,13 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
 .check { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; color: var(--ink); height: 46px; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
 .t tr.editing td { background: #fbf6f9; }
+
+/* v0.3: lock screen, who is signed in, cancelled sales */
+.lock-screen { min-height: 100%; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.lock-card { width: 100%; max-width: 360px; background: #fff; border: 1px solid var(--line); border-radius: 22px; padding: 36px 32px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.who-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #f7f2ee; font-size: 14px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.t tr.voided td { color: var(--muted); background: #fbfaf9; }
+.t tr.voided td span, .t tr.voided td div { color: inherit; }
+.void-note { font-size: 12px; color: var(--red-ink) !important; font-weight: 600; margin-top: 4px; }
+.by { font-size: 12px; color: var(--muted); margin-top: 2px; }

@@ -51,6 +51,13 @@ function seed(db) {
   sale(2, [[wool, 8]], 'Transfer', 'WhatsApp', 'Grace', '08031110001');
   sale(0, [[bodycon, 1]], 'Owes (credit)', 'Shop', 'Tolu', '08031110004');
   db.setSetting('shop_name', "Auntie's Boutique");
+  db.setSetting('staff_name', 'Blessing');
+  if (process.argv.includes('--pins')) {
+    db.setPin('2580');
+    db.setStaffPin('1111', '2580');
+    db.logout();
+    console.log('PINs: owner 2580, staff 1111');
+  }
 }
 
 (async () => {
@@ -60,26 +67,11 @@ function seed(db) {
   const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boutique-backups-'));
 
   const methods = {
-    getSettings: () => db.getSettings(),
-    setSetting: (k, v) => db.setSetting(k, v),
-    listProducts: (o) => db.listProducts(o),
-    saveProduct: (p) => db.saveProduct(p),
-    setProductActive: (id, a) => db.setProductActive(id, a),
-    addStock: (e) => db.addStock(e),
-    listStockIn: (l) => db.listStockIn(l),
-    updateStock: (id, f, pin) => db.updateStock(id, f, pin),
-    deleteStock: (id, pin) => db.deleteStock(id, pin),
-    recordReturn: (e, pin) => db.recordReturn(e, pin),
-    setPin: (n, c) => db.setPin(n, c),
-    recordSale: (s) => db.recordSale(s),
-    listSales: (o) => db.listSales(o),
-    markSalePaid: (id, p) => db.markSalePaid(id, p),
-    deleteSale: (id, pin) => db.deleteSale(id, pin),
-    listCustomers: () => db.listCustomers(),
-    getDashboard: () => db.dashboard(),
     runBackup: () => db.backupTo(backupDir),
     dbLocation: () => db.filePath,
   };
+  const call = (name, args) => (methods[name] ? methods[name](...args) : db.api(name, args));
+
 
   http
     .createServer((req, res) => {
@@ -87,11 +79,9 @@ function seed(db) {
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {
-          const fn = methods[req.url.slice(5)];
           let out;
           try {
-            if (!fn) throw new Error('Unknown action');
-            out = { ok: true, data: fn(...JSON.parse(body || '[]')) ?? null };
+            out = { ok: true, data: call(req.url.slice(5), JSON.parse(body || '[]')) ?? null };
           } catch (e) {
             out = { ok: false, error: e.message };
           }

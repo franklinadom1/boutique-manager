@@ -11,12 +11,18 @@ It works fully offline, and all data stays on the shop computer in one database 
 | **Record sale** | Tap items, set quantities, pick payment and channel, add the customer, save. Stock goes down automatically |
 | **Stock in** | Record new deliveries. Stock goes up and the item's cost price is updated. Correct or delete a delivery entered by mistake |
 | **Products** | Add and edit items, with prices, margins, stock and status. Codes are made automatically (DR-001, HR-002 …) |
-| **Sales** | Every sale, with profit. Mark credit sales as paid, record **returns** (refund, and put the item back on the shelf or mark it damaged), or delete a mistake (stock is put back) |
+| **Sales** | Every sale, with profit and who recorded it. Mark credit sales as paid, record **returns** (refund, and put the item back on the shelf or mark it damaged), or **cancel** a mistake (stock is put back; the sale stays visible, marked cancelled, with who, when and why) |
 | **Customers** | Who buys, how often and how much, and who owes. Copy all phone numbers for a WhatsApp broadcast |
-| **Settings** | Shop name, currency symbol, the slow-mover rule (default 45 days), the backup folder, and an optional **PIN** |
+| **Diary** | Owner only. Every cancelled sale, refund, delivery correction, price change and wrong PIN, with who and when. Nothing can be removed from it |
+| **Settings** | Owner only. Shop name, currency symbol, the slow-mover rule (default 45 days), the backup folder, and the **owner and staff PINs** |
 
-**PIN:** when a PIN is set, deleting a sale, recording a refund, and correcting or deleting a delivery all ask for it. Recording sales and stock does not.
-The PIN is stored only as a salted scrypt hash, never as typed. If it's forgotten, there is no reset yet. Keep it written down somewhere safe.
+**Owner and staff PINs:** once the owner PIN is set, the app opens on a lock screen.
+
+- The **staff PIN** opens the app to record sales and deliveries and to add new items. Everything she records is stamped with her name. She doesn't see the Diary or Settings, and can't change existing items.
+- Cancelling a sale, giving a refund, and correcting or deleting a delivery always ask for the **owner PIN**, even when the staff is signed in. The staff PIN is refused, and the attempt is written in the Diary.
+- After 5 wrong PINs in a row, PIN entry is blocked for a minute, so a PIN can't be guessed by trying them all.
+- The owner is signed out automatically after 10 minutes without use. The staff stays signed in until someone presses **Lock**.
+- PINs are stored only as salted scrypt hashes, never as typed. If the owner PIN is forgotten there is no reset yet, so keep it written down somewhere safe.
 
 **Returns:** a refund counts on the day the item comes back, so this month's sales and profit go down by the refund. Items put back on the shelf return to stock (and their cost comes back into profit); damaged ones don't. For an exchange, record the return and then a new sale.
 
@@ -91,6 +97,7 @@ To add a category, payment method or channel, change the lists at the top of `el
 
 ## Version history
 
+- **0.3.0**: separate owner and staff PINs with a lock screen; sales are cancelled instead of deleted; owner-only Diary of sensitive actions; PIN guessing slowed down.
 - **0.2.0**: returns and refunds; correct or delete deliveries (never below what's been sold); optional PIN for sensitive actions; in-app confirm boxes.
 - **0.1.0**: dashboard, record sale, stock in, products, sales, customers, settings, backups.
 

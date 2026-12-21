@@ -143,7 +143,7 @@ export default function StockIn({ go }) {
                       <td style={{ fontWeight: 600, minWidth: 150 }}>{h.name}{h.notes ? <div className="sub" style={{ fontWeight: 400 }}>{h.notes}</div> : null}</td>
                       <td className="r">{qty(h.qty, h.unit)}<div className="sub">at {money(h.unit_cost)}</div></td>
                       <td className="r" style={{ fontWeight: 600 }}>{money(h.total_cost)}</td>
-                      <td>{h.supplier || ''}</td>
+                      <td>{h.supplier || ''}{h.created_by && <div className="by">by {h.created_by}</div>}</td>
                       <td style={{ whiteSpace: 'nowrap' }}>
                         <button className="link" style={{ marginRight: 14 }} onClick={() => startEdit(h)}>Edit</button>
                         <button className="link danger" onClick={() => remove(h)}>Delete</button>

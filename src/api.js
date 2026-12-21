@@ -2,9 +2,10 @@
 // In a normal browser (npm run preview:browser) it talks to the small test server in tools/ instead.
 
 const METHODS = [
-  'getSettings', 'setSetting', 'listProducts', 'saveProduct', 'setProductActive',
-  'addStock', 'listStockIn', 'updateStock', 'deleteStock', 'recordReturn', 'setPin', 'recordSale', 'listSales', 'markSalePaid', 'deleteSale',
-  'listCustomers', 'getDashboard', 'runBackup', 'dbLocation',
+  'getSettings', 'authStatus', 'login', 'logout', 'setSetting', 'setPin', 'setStaffPin', 'listActivity',
+  'listProducts', 'saveProduct', 'setProductActive', 'addStock', 'listStockIn', 'updateStock', 'deleteStock',
+  'recordSale', 'listSales', 'markSalePaid', 'voidSale', 'recordReturn', 'listCustomers', 'getDashboard',
+  'runBackup', 'dbLocation',
 ];
 
 function browserApi() {

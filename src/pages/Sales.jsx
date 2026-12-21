@@ -91,7 +91,7 @@ function ReturnPanel({ sale, onDone, onCancel }) {
 
 export default function Sales() {
   const [sales, setSales] = useState([]);
-  const [onlyOwed, setOnlyOwed] = useState(false);
+  const [view, setView] = useState('all'); // all | owed | cancelled
   const [returning, setReturning] = useState(null);
   const [msg, setMsg] = useState(null);
   const ask = useConfirm();
@@ -104,38 +104,44 @@ export default function Sales() {
     setMsg({ type: 'success', text: `${s.customer_name || 'Customer'} has paid ${money(s.net_total)} by ${payment}.` });
     load();
   };
-  const remove = async (s) => {
+  const cancel = async (s) => {
     const ok = await ask({
-      title: 'Delete this sale?',
-      message: `${money(s.total)} on ${shortDate(s.date)}${s.customer_name ? ' to ' + s.customer_name : ''}. The items go back into stock. Only do this for a sale recorded by mistake. If a customer brought something back, use Return instead.`,
-      confirmLabel: 'Delete sale',
+      title: 'Cancel this sale?',
+      message: `${money(s.total)} on ${shortDate(s.date)}${s.customer_name ? ' to ' + s.customer_name : ''}. The items go back into stock and it stops counting in your totals, but it stays in the list marked as cancelled. If a customer brought something back, use Return instead.`,
+      textLabel: 'Why is it being cancelled?',
+      textPlaceholder: 'e.g. Recorded twice by mistake',
+      confirmLabel: 'Cancel sale',
       danger: true,
-      action: (pin) => api.deleteSale(s.id, pin),
+      action: (pin, reason) => api.voidSale(s.id, reason, pin),
     });
     if (!ok) return;
-    setMsg({ type: 'success', text: 'Sale deleted and stock put back.' });
+    setMsg({ type: 'success', text: 'Sale cancelled and stock put back. It stays in the list, marked as cancelled.' });
     load();
   };
 
-  const rows = onlyOwed ? sales.filter((s) => !s.paid) : sales;
-  const owed = sales.filter((s) => !s.paid).reduce((t, s) => t + s.net_total, 0);
+  const live = sales.filter((s) => !s.voided_at);
+  const unpaid = live.filter((s) => !s.paid);
+  const cancelled = sales.filter((s) => s.voided_at);
+  const rows = view === 'owed' ? unpaid : view === 'cancelled' ? cancelled : sales;
+  const owed = unpaid.reduce((t, s) => t + s.net_total, 0);
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <div className="eyebrow">{sales.length} sales recorded</div>
+          <div className="eyebrow">{live.length} sales recorded</div>
           <h1>Sales</h1>
         </div>
         <div className="pills">
-          <button className={`pill ${!onlyOwed ? 'on' : ''}`} aria-pressed={!onlyOwed} onClick={() => setOnlyOwed(false)}>All sales</button>
-          <button className={`pill ${onlyOwed ? 'on' : ''}`} aria-pressed={onlyOwed} onClick={() => setOnlyOwed(true)}>Unpaid ({money(owed)})</button>
+          <button className={`pill ${view === 'all' ? 'on' : ''}`} aria-pressed={view === 'all'} onClick={() => setView('all')}>All sales</button>
+          <button className={`pill ${view === 'owed' ? 'on' : ''}`} aria-pressed={view === 'owed'} onClick={() => setView('owed')}>Unpaid ({money(owed)})</button>
+          <button className={`pill ${view === 'cancelled' ? 'on' : ''}`} aria-pressed={view === 'cancelled'} onClick={() => setView('cancelled')}>Cancelled ({cancelled.length})</button>
         </div>
       </header>
       {msg && <div className={`notice ${msg.type}`} role="status">{msg.text}</div>}
       <section className="card" style={{ padding: '14px 8px 8px' }}>
         {rows.length === 0 ? (
-          <div className="empty" style={{ margin: 14 }}>{onlyOwed ? 'Nobody owes anything.' : 'No sales yet.'}</div>
+          <div className="empty" style={{ margin: 14 }}>{view === 'owed' ? 'Nobody owes anything.' : view === 'cancelled' ? 'No cancelled sales.' : 'No sales yet.'}</div>
         ) : (
           <div className="table-wrap">
             <table className="t">
@@ -145,7 +151,7 @@ export default function Sales() {
               <tbody>
                 {rows.map((s) => (
                   <React.Fragment key={s.id}>
-                    <tr className={returning === s.id ? 'editing' : ''}>
+                    <tr className={s.voided_at ? 'voided' : returning === s.id ? 'editing' : ''}>
                       <td className="date">{shortDate(s.date)}</td>
                       <td className="item">
                         {s.items.map((i) => (
@@ -154,6 +160,9 @@ export default function Sales() {
                           </div>
                         ))}
                         {s.discount > 0 && <div className="sub">Discount {money(s.discount)}</div>}
+                        {s.voided_at && (
+                          <div className="void-note">Cancelled by {s.voided_by} on {shortDate(s.voided_at.slice(0, 10))}: {s.void_reason}</div>
+                        )}
                         {s.returns.map((r) => (
                           <div key={r.id} className="returned-note">
                             Returned {qty(r.qty, r.unit)} {r.name}, refund {money(r.refund)} on {shortDate(r.date)}{r.restock ? '' : ' (damaged)'}{r.reason ? `: ${r.reason}` : ''}
@@ -161,12 +170,16 @@ export default function Sales() {
                         ))}
                       </td>
                       <td className="r" style={{ fontWeight: 600 }}>
-                        {s.refunded > 0 && <div className="strike">{money(s.total)}</div>}
-                        {money(s.net_total)}
+                        {s.voided_at ? <span className="strike">{money(s.total)}</span> : (
+                          <>
+                            {s.refunded > 0 && <div className="strike">{money(s.total)}</div>}
+                            {money(s.net_total)}
+                          </>
+                        )}
                       </td>
-                      <td className="r" style={{ color: s.profit < 0 ? 'var(--red-ink)' : 'var(--green-ink)' }}>{money(s.profit)}</td>
+                      <td className="r" style={{ color: s.voided_at ? undefined : s.profit < 0 ? 'var(--red-ink)' : 'var(--green-ink)' }}>{s.voided_at ? '' : money(s.profit)}</td>
                       <td>
-                        {s.paid ? s.payment : (
+                        {s.paid || s.voided_at ? s.payment : (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start' }}>
                             <span className="chip out">Owes</span>
                             <select className="select" style={{ height: 34, fontSize: 13, width: 140 }} defaultValue="" onChange={(e) => e.target.value && markPaid(s, e.target.value)} aria-label="Mark as paid">
@@ -177,12 +190,15 @@ export default function Sales() {
                         )}
                       </td>
                       <td>{s.channel}</td>
-                      <td>{s.customer_name || ''}{s.customer_phone ? <div className="sub">{s.customer_phone}</div> : null}</td>
+                      <td>
+                        {s.customer_name || ''}{s.customer_phone ? <div className="sub">{s.customer_phone}</div> : null}
+                        {s.created_by && <div className="by">Recorded by {s.created_by}</div>}
+                      </td>
                       <td style={{ whiteSpace: 'nowrap' }}>
-                        {s.items.some((i) => i.returnable > 0) && (
+                        {!s.voided_at && s.items.some((i) => i.returnable > 0) && (
                           <button className="link" style={{ marginRight: 14 }} onClick={() => { setMsg(null); setReturning(returning === s.id ? null : s.id); }}>Return</button>
                         )}
-                        <button className="link danger" onClick={() => remove(s)}>Delete</button>
+                        {!s.voided_at && <button className="link danger" onClick={() => cancel(s)}>Cancel sale</button>}
                       </td>
                     </tr>
                     {returning === s.id && (

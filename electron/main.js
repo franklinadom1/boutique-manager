@@ -47,31 +47,16 @@ function handle(channel, fn) {
 }
 
 function registerHandlers() {
-  handle('settings:get', () => db.getSettings());
-  handle('settings:set', (key, value) => db.setSetting(key, value));
+  // Every screen request goes through db.api, which checks the app is unlocked
+  // and that owner-only actions come from the owner.
+  handle('api', (method, args) => db.api(method, args));
 
-  handle('products:list', (opts) => db.listProducts(opts));
-  handle('products:save', (p) => db.saveProduct(p));
-  handle('products:setActive', (id, active) => db.setProductActive(id, active));
-
-  handle('stock:add', (entry) => db.addStock(entry));
-  handle('stock:list', (limit) => db.listStockIn(limit));
-  handle('stock:update', (id, fields, pin) => db.updateStock(id, fields, pin));
-  handle('stock:delete', (id, pin) => db.deleteStock(id, pin));
-
-  handle('sales:record', (sale) => db.recordSale(sale));
-  handle('sales:list', (opts) => db.listSales(opts));
-  handle('sales:markPaid', (id, payment) => db.markSalePaid(id, payment));
-  handle('sales:delete', (id, pin) => db.deleteSale(id, pin));
-  handle('returns:record', (entry, pin) => db.recordReturn(entry, pin));
-  handle('pin:set', (newPin, currentPin) => db.setPin(newPin, currentPin));
-
-  handle('customers:list', () => db.listCustomers());
-  handle('dashboard:get', () => db.dashboard());
-
+  // These two need Electron itself, so they live here, but follow the same rules.
   handle('backup:run', async (chooseFolder) => {
+    if (db.authStatus().locked) throw new Error('The app is locked. Enter your PIN.');
     let folder = db.getSettings().backup_folder;
     if (chooseFolder || !folder) {
+      if (!db.isOwner()) throw new Error('Only the owner can choose the backup folder.');
       const res = await dialog.showOpenDialog(win, {
         title: 'Choose where to save backups (a USB stick or a Google Drive / OneDrive folder is best)',
         properties: ['openDirectory', 'createDirectory'],
@@ -81,7 +66,7 @@ function registerHandlers() {
     }
     return db.backupTo(folder);
   });
-  handle('db:location', () => db.filePath);
+  handle('db:location', () => (db.isOwner() ? db.filePath : null));
 }
 
 app.whenReady().then(async () => {
