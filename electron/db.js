@@ -3,6 +3,7 @@
 // The whole database lives in one file; every change is written straight back to disk.
 
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 
 const SCHEMA = `
@@ -58,6 +59,21 @@ CREATE TABLE IF NOT EXISTS sale_items (
   unit_price REAL NOT NULL,
   unit_cost  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS returns (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  date         TEXT NOT NULL,
+  sale_id      INTEGER NOT NULL REFERENCES sales(id),
+  sale_item_id INTEGER NOT NULL REFERENCES sale_items(id),
+  product_id   INTEGER NOT NULL REFERENCES products(id),
+  qty          REAL NOT NULL CHECK (qty > 0),
+  refund       REAL NOT NULL DEFAULT 0,
+  restock      INTEGER NOT NULL DEFAULT 1,
+  unit_cost    REAL NOT NULL,
+  reason       TEXT,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_returns_product ON returns(product_id);
+CREATE INDEX IF NOT EXISTS idx_returns_sale ON returns(sale_id);
 CREATE INDEX IF NOT EXISTS idx_stock_in_product ON stock_in(product_id);
 CREATE INDEX IF NOT EXISTS idx_sale_items_product ON sale_items(product_id);
 CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);
@@ -138,12 +154,54 @@ class BoutiqueDB {
   // ---------- settings ----------
   getSettings() {
     const out = {};
-    for (const r of this.all('SELECT key, value FROM settings')) out[r.key] = r.value;
+    for (const r of this.all('SELECT key, value FROM settings')) {
+      if (!r.key.startsWith('pin_')) out[r.key] = r.value; // never send the PIN, even scrambled, to the screens
+    }
+    out.has_pin = this.hasPin();
     return out;
   }
+  rawSetting(key) {
+    const r = this.get('SELECT value FROM settings WHERE key = ?', [key]);
+    return r ? r.value : null;
+  }
+  writeSetting(key, value) {
+    if (value === null) this.db.run('DELETE FROM settings WHERE key = ?', [key]);
+    else this.db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, String(value)]);
+  }
   setSetting(key, value) {
-    this.db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, String(value)]);
+    if (String(key).startsWith('pin_') || key === 'has_pin') throw new Error('Use the PIN section in Settings to change the PIN.');
+    this.writeSetting(key, value);
     this.save();
+  }
+
+  // ---------- PIN ----------
+  // The PIN is never stored as typed: only a salted scrypt hash is kept.
+  hasPin() {
+    return !!this.rawSetting('pin_hash');
+  }
+  hashPin(pin, salt) {
+    return crypto.scryptSync(String(pin), salt, 32).toString('hex');
+  }
+  checkPin(pin) {
+    if (!this.hasPin()) return;
+    const expected = Buffer.from(this.rawSetting('pin_hash'), 'hex');
+    const given = Buffer.from(this.hashPin(pin || '', this.rawSetting('pin_salt')), 'hex');
+    if (!crypto.timingSafeEqual(expected, given)) throw new Error('Wrong PIN. Try again.');
+  }
+  setPin(newPin, currentPin) {
+    this.checkPin(currentPin);
+    newPin = String(newPin || '').trim();
+    if (!newPin) {
+      this.writeSetting('pin_hash', null);
+      this.writeSetting('pin_salt', null);
+    } else {
+      if (!/^\d{4,6}$/.test(newPin)) throw new Error('The PIN must be 4 to 6 digits.');
+      const salt = crypto.randomBytes(16).toString('hex');
+      this.writeSetting('pin_salt', salt);
+      this.writeSetting('pin_hash', this.hashPin(newPin, salt));
+    }
+    this.save();
+    return this.hasPin();
   }
 
   // ---------- products ----------
@@ -152,7 +210,9 @@ class BoutiqueDB {
     const rows = this.all(
       `SELECT p.*,
          COALESCE((SELECT SUM(qty) FROM stock_in WHERE product_id = p.id), 0) AS stocked,
-         COALESCE((SELECT SUM(qty) FROM sale_items WHERE product_id = p.id), 0) AS sold,
+         COALESCE((SELECT SUM(qty) FROM sale_items WHERE product_id = p.id), 0) AS sold_gross,
+         COALESCE((SELECT SUM(qty) FROM returns WHERE product_id = p.id), 0) AS returned,
+         COALESCE((SELECT SUM(qty) FROM returns WHERE product_id = p.id AND restock = 1), 0) AS returned_restocked,
          (SELECT MAX(s.date) FROM sale_items si JOIN sales s ON s.id = si.sale_id WHERE si.product_id = p.id) AS last_sold,
          (SELECT MIN(date) FROM stock_in WHERE product_id = p.id) AS first_stocked
        FROM products p
@@ -161,7 +221,8 @@ class BoutiqueDB {
     );
     const now = new Date(today() + 'T00:00:00');
     return rows.map((p) => {
-      const in_stock = round2(p.stocked - p.sold);
+      const in_stock = round2(p.stocked - p.sold_gross + p.returned_restocked);
+      const sold = round2(p.sold_gross - p.returned);
       const since = p.last_sold || p.first_stocked;
       const days_idle = since ? Math.round((now - new Date(since + 'T00:00:00')) / 86400000) : null;
       let status = 'OK';
@@ -171,6 +232,7 @@ class BoutiqueDB {
       else if (days_idle !== null && days_idle > slowDays) status = 'Slow mover';
       return {
         ...p,
+        sold,
         in_stock,
         days_idle,
         status,
@@ -227,6 +289,32 @@ class BoutiqueDB {
       return id;
     });
   }
+  updateStock(id, { qty, unit_cost, supplier, notes, date }, pin) {
+    this.checkPin(pin);
+    const row = this.get('SELECT * FROM stock_in WHERE id = ?', [id]);
+    if (!row) throw new Error('That delivery no longer exists.');
+    const q = Number(qty);
+    if (!(q > 0)) throw new Error('Quantity must be more than 0. To remove the delivery, delete it instead.');
+    const cost = Number(unit_cost);
+    if (!(cost >= 0)) throw new Error('Cost must be a number of 0 or more.');
+    const p = this.getProduct(row.product_id);
+    if (p.in_stock - row.qty + q < 0) {
+      throw new Error(`That would leave ${p.name} below zero: ${round2(p.stocked - p.in_stock)} have already been sold. The quantity must be at least ${round2(row.qty - p.in_stock)}.`);
+    }
+    this.db.run('UPDATE stock_in SET qty = ?, unit_cost = ?, supplier = ?, notes = ?, date = ? WHERE id = ?', [q, cost, supplier || null, notes || null, date || row.date, id]);
+    this.save();
+  }
+  deleteStock(id, pin) {
+    this.checkPin(pin);
+    const row = this.get('SELECT * FROM stock_in WHERE id = ?', [id]);
+    if (!row) throw new Error('That delivery no longer exists.');
+    const p = this.getProduct(row.product_id);
+    if (p.in_stock - row.qty < 0) {
+      throw new Error(`Can't delete this delivery: some of these ${p.name} have already been sold. Change its quantity instead.`);
+    }
+    this.db.run('DELETE FROM stock_in WHERE id = ?', [id]);
+    this.save();
+  }
   listStockIn(limit = 50) {
     return this.all(
       `SELECT si.*, p.name, p.code, p.unit, ROUND(si.qty * si.unit_cost, 2) AS total_cost
@@ -253,11 +341,15 @@ class BoutiqueDB {
     return byName ? byName.id : this.run('INSERT INTO customers (name) VALUES (?)', [name]);
   }
   listCustomers() {
+    const refunds = (extra) =>
+      `(SELECT COALESCE(SUM(r.refund), 0) FROM returns r JOIN sales s ON s.id = r.sale_id WHERE s.customer_id = c.id ${extra})`;
     return this.all(
-      `SELECT c.*, COUNT(s.id) AS visits, COALESCE(SUM(s.total), 0) AS spent, MAX(s.date) AS last_visit,
-         COALESCE(SUM(CASE WHEN s.paid = 0 THEN s.total ELSE 0 END), 0) AS owes
-       FROM customers c LEFT JOIN sales s ON s.customer_id = c.id
-       GROUP BY c.id ORDER BY last_visit DESC`
+      `SELECT c.*,
+         (SELECT COUNT(*) FROM sales WHERE customer_id = c.id) AS visits,
+         (SELECT COALESCE(SUM(total), 0) FROM sales WHERE customer_id = c.id) - ${refunds('')} AS spent,
+         (SELECT MAX(date) FROM sales WHERE customer_id = c.id) AS last_visit,
+         (SELECT COALESCE(SUM(total), 0) FROM sales WHERE customer_id = c.id AND paid = 0) - ${refunds('AND s.paid = 0')} AS owes
+       FROM customers c ORDER BY last_visit DESC`
     );
   }
 
@@ -297,10 +389,38 @@ class BoutiqueDB {
     this.db.run('UPDATE sales SET paid = 1, payment = ? WHERE id = ?', [payment, sale_id]);
     this.save();
   }
-  deleteSale(sale_id) {
+  deleteSale(sale_id, pin) {
+    this.checkPin(pin);
     this.transaction(() => {
+      this.db.run('DELETE FROM returns WHERE sale_id = ?', [sale_id]);
       this.db.run('DELETE FROM sale_items WHERE sale_id = ?', [sale_id]);
       this.db.run('DELETE FROM sales WHERE id = ?', [sale_id]);
+    });
+  }
+  // A return gives back part of a sale. Restocked items go back on the shelf;
+  // damaged ones (restock = false) don't, so their cost stays a loss.
+  recordReturn({ sale_item_id, qty, refund, restock = true, reason, date }, pin) {
+    this.checkPin(pin);
+    const item = this.get(
+      `SELECT si.*, s.subtotal, s.total, p.name FROM sale_items si
+       JOIN sales s ON s.id = si.sale_id JOIN products p ON p.id = si.product_id WHERE si.id = ?`,
+      [sale_item_id]
+    );
+    if (!item) throw new Error('That sale item no longer exists.');
+    const already = this.get('SELECT COALESCE(SUM(qty), 0) AS q FROM returns WHERE sale_item_id = ?', [sale_item_id]).q;
+    const left = round2(item.qty - already);
+    const q = Number(qty);
+    if (!(q > 0)) throw new Error('Enter how many are being returned.');
+    if (q > left) throw new Error(left > 0 ? `Only ${left} ${item.name} from this sale can still be returned.` : `All the ${item.name} from this sale have already been returned.`);
+    const factor = item.subtotal > 0 ? item.total / item.subtotal : 1;
+    const amount = refund === '' || refund == null ? round2(q * item.unit_price * factor) : round2(refund);
+    if (!(amount >= 0)) throw new Error('The refund must be 0 or more.');
+    return this.transaction(() => {
+      const id = this.run(
+        'INSERT INTO returns (date, sale_id, sale_item_id, product_id, qty, refund, restock, unit_cost, reason) VALUES (?,?,?,?,?,?,?,?,?)',
+        [date || today(), item.sale_id, sale_item_id, item.product_id, q, amount, restock ? 1 : 0, item.unit_cost, reason || null]
+      );
+      return { return_id: id, refund: amount };
     });
   }
   listSales({ limit = 50, from, to } = {}) {
@@ -317,10 +437,23 @@ class BoutiqueDB {
       [...params, limit]
     );
     for (const s of sales) {
+      const factor = s.subtotal > 0 ? s.total / s.subtotal : 1;
+      s.returns = this.all(
+        `SELECT r.*, p.name, p.unit FROM returns r JOIN products p ON p.id = r.product_id WHERE r.sale_id = ? ORDER BY r.id`,
+        [s.id]
+      );
       s.items = this.all(
         `SELECT si.*, p.name, p.code, p.unit FROM sale_items si JOIN products p ON p.id = si.product_id WHERE si.sale_id = ?`,
         [s.id]
-      );
+      ).map((it) => {
+        const returned = round2(s.returns.filter((r) => r.sale_item_id === it.id).reduce((t, r) => t + r.qty, 0));
+        return { ...it, returned, returnable: round2(it.qty - returned), refund_each: round2(it.unit_price * factor) };
+      });
+      s.refunded = round2(s.returns.reduce((t, r) => t + r.refund, 0));
+      s.net_total = round2(s.total - s.refunded);
+      const cost = s.items.reduce((t, i) => t + i.qty * i.unit_cost, 0);
+      const costBack = s.returns.filter((r) => r.restock).reduce((t, r) => t + r.qty * r.unit_cost, 0);
+      s.profit = round2(s.net_total - cost + costBack);
     }
     return sales;
   }
@@ -337,7 +470,20 @@ class BoutiqueDB {
       [monthStart, refDate]
     );
     const todayRow = this.get(`SELECT COUNT(*) AS count, COALESCE(SUM(total), 0) AS sales FROM sales WHERE date = ?`, [refDate]);
-    const owed = this.get(`SELECT COUNT(*) AS count, COALESCE(SUM(total), 0) AS amount FROM sales WHERE paid = 0`);
+    // Refunds count on the day the item comes back. Restocked items return their cost to the shelf.
+    const refundsBetween = (from, to) =>
+      this.get(
+        `SELECT COALESCE(SUM(refund), 0) AS refund, COALESCE(SUM(CASE WHEN restock = 1 THEN qty * unit_cost ELSE 0 END), 0) AS cost_back
+         FROM returns WHERE date >= ? AND date <= ?`,
+        [from, to]
+      );
+    const monthReturns = refundsBetween(monthStart, refDate);
+    const todayReturns = refundsBetween(refDate, refDate);
+    const owed = this.get(
+      `SELECT COUNT(*) AS count,
+         COALESCE(SUM(total), 0) - COALESCE((SELECT SUM(r.refund) FROM returns r JOIN sales s2 ON s2.id = r.sale_id WHERE s2.paid = 0), 0) AS amount
+       FROM sales WHERE paid = 0`
+    );
     const products = this.listProducts();
     const stockValue = round2(products.reduce((t, p) => t + p.stock_value, 0));
     const itemsInStock = round2(products.reduce((t, p) => t + Math.max(p.in_stock, 0), 0));
@@ -363,12 +509,30 @@ class BoutiqueDB {
       const ch = byChannel[l.channel] || (byChannel[l.channel] = { channel: l.channel, sales: 0, profit: 0 });
       ch.sales += value; ch.profit += profit;
     }
+    const monthReturnLines = this.all(
+      `SELECT p.category, s.channel, r.qty, r.refund, r.restock, r.unit_cost
+       FROM returns r JOIN sales s ON s.id = r.sale_id JOIN products p ON p.id = r.product_id
+       WHERE r.date >= ? AND r.date <= ?`,
+      [monthStart, refDate]
+    );
+    for (const r of monthReturnLines) {
+      const loss = r.refund - (r.restock ? r.qty * r.unit_cost : 0);
+      const cat = byCategory[r.category] || (byCategory[r.category] = { category: r.category, units: 0, sales: 0, profit: 0 });
+      cat.units -= r.qty; cat.sales -= r.refund; cat.profit -= loss;
+      const ch = byChannel[r.channel] || (byChannel[r.channel] = { channel: r.channel, sales: 0, profit: 0 });
+      ch.sales -= r.refund; ch.profit -= loss;
+    }
     const tidy = (o) => Object.values(o).map((r) => ({ ...r, sales: round2(r.sales), profit: round2(r.profit) })).sort((a, b) => b.sales - a.sales);
 
     return {
       date: refDate,
-      today: { count: todayRow.count, sales: round2(todayRow.sales) },
-      month: { count: month.count, sales: round2(month.sales), profit: round2(month.sales - monthCost.cost) },
+      today: { count: todayRow.count, sales: round2(todayRow.sales - todayReturns.refund) },
+      month: {
+        count: month.count,
+        sales: round2(month.sales - monthReturns.refund),
+        profit: round2(month.sales - monthReturns.refund - monthCost.cost + monthReturns.cost_back),
+        refunds: round2(monthReturns.refund),
+      },
       stock: { value: stockValue, items: itemsInStock },
       owed: { count: owed.count, amount: round2(owed.amount) },
       attention,

@@ -55,6 +55,62 @@ export default function Settings({ settings, reloadSettings }) {
         <button className="btn" onClick={chooseBackup} style={{ alignSelf: 'flex-start' }}>Choose folder and back up now</button>
         {dbPath && <div className="sub">Database file: {dbPath}</div>}
       </section>
+      <PinSection hasPin={settings.has_pin} onChanged={reloadSettings} />
     </div>
+  );
+}
+
+function PinSection({ hasPin, onChanged }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const [msg, setMsg] = useState(null);
+  const digits = (fn) => (e) => fn(e.target.value.replace(/\D/g, '').slice(0, 6));
+
+  const submit = async (turnOff) => {
+    setMsg(null);
+    if (!turnOff) {
+      if (!/^\d{4,6}$/.test(next)) return setMsg({ type: 'error', text: 'The new PIN must be 4 to 6 digits.' });
+      if (next !== again) return setMsg({ type: 'error', text: 'The two new PINs don’t match.' });
+    }
+    try {
+      await api.setPin(turnOff ? '' : next, current);
+      setCurrent(''); setNext(''); setAgain('');
+      setMsg({ type: 'success', text: turnOff ? 'PIN turned off.' : hasPin ? 'PIN changed.' : 'PIN turned on. Keep it somewhere safe: without it, sales can’t be deleted.' });
+      await onChanged();
+    } catch (e) {
+      setMsg({ type: 'error', text: e.message });
+      setCurrent('');
+    }
+  };
+
+  const pinInput = (label, value, onChange) => (
+    <label className="field">{label}
+      <input className="input" type="password" inputMode="numeric" autoComplete="off" value={value} onChange={digits(onChange)} style={{ letterSpacing: '0.3em' }} />
+    </label>
+  );
+
+  return (
+    <section className="panel">
+      <div className="card-head" style={{ marginBottom: 0 }}>
+        <h2>PIN</h2>
+        <span className={`chip ${hasPin ? 'ok' : 'none'}`}>{hasPin ? 'On' : 'Off'}</span>
+      </div>
+      <div className="sub" style={{ lineHeight: 1.6 }}>
+        With a PIN, nobody can delete a sale, give a refund or change a delivery without it.
+        Recording sales and stock works as normal.
+      </div>
+      {msg && <div className={`notice ${msg.type}`} role="status">{msg.text}</div>}
+      <div className="form-grid">
+        {hasPin && pinInput('Current PIN', current, setCurrent)}
+        {hasPin && <div />}
+        {pinInput(hasPin ? 'New PIN' : 'Choose a PIN (4 to 6 digits)', next, setNext)}
+        {pinInput('Type it again', again, setAgain)}
+      </div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <button className="btn primary" onClick={() => submit(false)}>{hasPin ? 'Change PIN' : 'Turn on PIN'}</button>
+        {hasPin && <button className="btn" onClick={() => submit(true)} disabled={!current}>Turn off PIN</button>}
+      </div>
+    </section>
   );
 }

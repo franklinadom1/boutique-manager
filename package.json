@@ -1,7 +1,7 @@
 {
   "name": "boutique-manager",
   "productName": "Boutique Manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Stock and sales manager for a clothing boutique",
   "main": "electron/main.js",
   "private": true,

@@ -60,7 +60,7 @@ export default function Dashboard({ go, settings }) {
         <div className="card">
           <div className="kpi-label">Sales this month</div>
           <div className="kpi-value">{money(d.month.sales)}</div>
-          <div className="kpi-note">Profit {money(d.month.profit)} ({margin}%)</div>
+          <div className="kpi-note">Profit {money(d.month.profit)} ({margin}%){d.month.refunds > 0 ? ` · ${money(d.month.refunds)} refunded` : ''}</div>
         </div>
         <div className="card">
           <div className="kpi-label">Stock on the shelf</div>

@@ -155,3 +155,16 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
 @media (max-width: 1100px) {
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* v0.2: dialog, danger button, returns */
+.overlay { position: fixed; inset: 0; background: rgba(31, 26, 36, 0.45); display: grid; place-items: center; z-index: 50; padding: 24px; }
+.dialog { background: #fff; border-radius: 18px; padding: 26px; width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 16px; box-shadow: 0 20px 60px rgba(31, 26, 36, 0.25); }
+.btn.danger { background: var(--red-ink); border-color: var(--red-ink); color: #fff; }
+.btn.danger:hover:not(:disabled) { filter: brightness(1.1); }
+.returned-note { font-size: 12px; color: var(--violet-ink); margin-top: 2px; }
+.strike { text-decoration: line-through; color: var(--muted); font-weight: 400; }
+.return-panel { background: #faf8fd; border: 1px solid var(--violet-soft); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.return-line { display: grid; grid-template-columns: minmax(160px, 1.4fr) 90px 110px minmax(150px, 1fr); gap: 12px; align-items: end; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; color: var(--ink); height: 46px; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.t tr.editing td { background: #fbf6f9; }
