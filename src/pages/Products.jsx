@@ -5,7 +5,7 @@ import { useConfirm } from '../confirm.jsx';
 
 const blank = { id: null, name: '', category: 'Dresses', unit: 'piece', cost_price: '', sell_price: '', reorder_level: 2 };
 
-export default function Products({ go }) {
+export default function Products({ go, isOwner }) {
   const [products, setProducts] = useState([]);
   const [search, setSearch] = useState('');
   const [cat, setCat] = useState('');
@@ -108,6 +108,7 @@ export default function Products({ go }) {
               <button className="link muted" onClick={() => setForm(null)}>Close</button>
             </div>
             {form.code && <div className="sub">Code {form.code}</div>}
+            {form.id && !isOwner && <div className="notice error">Only the owner can change an existing item. You can still add new items.</div>}
             <label className="field">Name
               <input className="input" value={form.name} onChange={set('name')} placeholder="e.g. Ankara maxi dress" autoFocus />
             </label>
@@ -137,8 +138,8 @@ export default function Products({ go }) {
                 </div>
               </div>
             </div>
-            <button className="btn primary big" onClick={save}>{form.id ? 'Save changes' : 'Add item'}</button>
-            {form.id && (
+            <button className="btn primary big" onClick={save} disabled={!!form.id && !isOwner}>{form.id ? 'Save changes' : 'Add item'}</button>
+            {form.id && isOwner && (
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <button className="link" onClick={() => go('stock')}>Record new stock</button>
                 <button className="link danger" onClick={() => hide(form)}>Hide this item</button>

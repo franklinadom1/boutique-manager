@@ -189,13 +189,13 @@ test('with a PIN set, protected actions need the right PIN', async () => {
   db.setPin('2580');
   assert.strictEqual(db.getSettings().has_pin, true);
   assert.ok(!('pin_hash' in db.getSettings()), 'the PIN hash is never sent to the screens');
-  assert.throws(() => db.deleteSale(sale.id, '1111'), /Wrong PIN/);
+  assert.throws(() => db.voidSale(sale.id, 'Mistake', '1111'), /Wrong PIN/);
   assert.throws(() => db.deleteStock(id), /Wrong PIN/);
   assert.throws(() => db.recordReturn({ sale_item_id: sale.items[0].id, qty: 1 }, '0000'), /Wrong PIN/);
   assert.throws(() => db.setPin('', '9999'), /Wrong PIN/);
   assert.throws(() => db.setSetting('pin_hash', 'x'), /PIN section/);
-  db.deleteSale(sale.id, '2580');
-  assert.strictEqual(db.listSales().length, 0);
+  db.voidSale(sale.id, 'Mistake', '2580');
+  assert.strictEqual(db.listSales({ includeVoided: false }).length, 0);
   assert.strictEqual(db.getProduct(dress).in_stock, 4);
   db.setPin('', '2580');
   assert.strictEqual(db.getSettings().has_pin, false);
@@ -217,4 +217,138 @@ test('a v0.1 database opens and gains the returns table', async () => {
   const reopened = await openDatabase(file);
   assert.strictEqual(reopened.listProducts().length, 3);
   assert.strictEqual(reopened.listSales().length, 0);
+});
+
+// ---------------- v0.3: owner and staff PINs, cancelling, activity diary ----------------
+
+async function shopWithStaff() {
+  const t = await setup();
+  t.db.setSetting('staff_name', 'Blessing');
+  t.db.setPin('2580');
+  t.db.setStaffPin('1111', '2580');
+  t.db.logout();
+  return t;
+}
+
+test('the app is locked until a PIN is entered, and the PIN decides who you are', async () => {
+  const { db } = await shopWithStaff();
+  assert.strictEqual(db.authStatus().locked, true);
+  assert.throws(() => db.api('listProducts'), /locked/);
+  assert.throws(() => db.api('login', ['9999']), /Wrong PIN/);
+  assert.deepStrictEqual(db.api('login', ['1111']), { role: 'staff', name: 'Blessing' });
+  assert.strictEqual(db.api('listProducts').length, 3);
+  db.api('logout');
+  assert.strictEqual(db.api('login', ['2580']).role, 'owner');
+});
+
+test('staff can sell and receive stock, and everything is stamped with their name', async () => {
+  const { db, dress } = await shopWithStaff();
+  db.api('login', ['1111']);
+  db.api('addStock', [{ product_id: dress, qty: 5, date: '2026-12-01' }]);
+  db.api('recordSale', [{ items: [{ product_id: dress, qty: 1 }], payment: 'Cash', channel: 'Shop' }]);
+  assert.strictEqual(db.listSales()[0].created_by, 'Blessing');
+  assert.strictEqual(db.listStockIn()[0].created_by, 'Blessing');
+});
+
+test('staff cannot cancel, refund, change deliveries, prices or settings, even with their own PIN', async () => {
+  const { db, dress } = await shopWithStaff();
+  db.api('login', ['1111']);
+  const stockId = db.api('addStock', [{ product_id: dress, qty: 5, date: '2026-12-01' }]);
+  db.api('recordSale', [{ items: [{ product_id: dress, qty: 1 }], payment: 'Cash', channel: 'Shop' }]);
+  const sale = db.listSales()[0];
+  assert.throws(() => db.api('voidSale', [sale.id, 'oops', '1111']), /Only the owner's PIN/);
+  assert.throws(() => db.api('recordReturn', [{ sale_item_id: sale.items[0].id, qty: 1 }, '1111']), /Only the owner's PIN/);
+  assert.throws(() => db.api('deleteStock', [stockId, '1111']), /Only the owner's PIN/);
+  assert.throws(() => db.api('saveProduct', [{ ...db.getProduct(dress), sell_price: 1 }]), /Only the owner/);
+  assert.throws(() => db.api('setSetting', ['currency', '$']), /Only the owner/);
+  assert.throws(() => db.api('listActivity'), /Only the owner/);
+  assert.throws(() => db.api('setStaffPin', ['2222', '1111']), /Only the owner/);
+  // staff may still add a brand-new item
+  db.api('saveProduct', [{ name: 'Silk scarf', category: 'Clothes', cost_price: 5, sell_price: 12 }]);
+  // nothing changed
+  assert.strictEqual(db.getProduct(dress).in_stock, 4);
+  assert.strictEqual(db.listSales({ includeVoided: false }).length, 1);
+});
+
+test('the owner can cancel from a staff session with the owner PIN, and it is all in the diary', async () => {
+  const { db, dress } = await shopWithStaff();
+  db.api('login', ['1111']);
+  db.api('addStock', [{ product_id: dress, qty: 5, date: '2026-12-01' }]);
+  db.api('recordSale', [{ items: [{ product_id: dress, qty: 2 }], payment: 'Cash', channel: 'Shop' }]);
+  const sale = db.listSales()[0];
+  assert.throws(() => db.api('voidSale', [sale.id, '', '2580']), /Say why/);
+  db.api('voidSale', [sale.id, 'Customer changed her mind before paying', '2580']);
+  const after = db.listSales()[0];
+  assert.ok(after.voided_at, 'cancelled sale is still listed');
+  assert.strictEqual(after.voided_by, 'Auntie');
+  assert.strictEqual(after.net_total, 0);
+  assert.strictEqual(db.getProduct(dress).in_stock, 5, 'stock comes back');
+  const d = db.dashboard(); // today: the sale and its cancellation both happened today
+  assert.strictEqual(d.month.sales, 0);
+  assert.strictEqual(d.month.cancelled, 1);
+  assert.strictEqual(d.recentSales.length, 0);
+  assert.throws(() => db.api('voidSale', [sale.id, 'again', '2580']), /already cancelled/);
+  assert.throws(() => db.api('recordReturn', [{ sale_item_id: sale.items[0].id, qty: 1 }, '2580']), /cancelled/);
+  db.logout();
+  db.api('login', ['2580']);
+  const log = db.api('listActivity');
+  const cancelled = log.find((l) => l.action === 'Sale cancelled');
+  assert.match(cancelled.details, /recorded by Blessing/);
+  assert.match(cancelled.details, /changed her mind/);
+});
+
+test('wrong PINs and staff PIN misuse are written in the diary', async () => {
+  const { db, dress } = await shopWithStaff();
+  db.api('login', ['1111']);
+  const stockId = db.api('addStock', [{ product_id: dress, qty: 5, date: '2026-12-01' }]);
+  assert.throws(() => db.api('deleteStock', [stockId, '1111']));
+  assert.throws(() => db.api('deleteStock', [stockId, '4321']));
+  const log = db.listActivity();
+  assert.strictEqual(log.filter((l) => l.action === 'Wrong PIN').length, 2);
+  assert.ok(log.some((l) => /staff PIN used/.test(l.details) && l.who === 'Blessing'));
+});
+
+test('a wrong PIN at the lock screen is not blamed on anyone', async () => {
+  const { db } = await shopWithStaff();
+  assert.throws(() => db.login('0000'));
+  assert.strictEqual(db.listActivity()[0].who, 'Unknown (lock screen)');
+});
+
+test('five wrong PINs in a row lock PIN entry for a minute', async () => {
+  const { db } = await shopWithStaff();
+  for (let i = 0; i < 5; i++) assert.throws(() => db.login('0000'), /Wrong PIN/);
+  assert.throws(() => db.login('2580'), /Too many wrong PINs/);
+  db.pinLockedUntil = 0; // a minute later
+  assert.strictEqual(db.login('2580').role, 'owner');
+});
+
+test('owner and staff PINs must be different, and turning off the owner PIN removes both', async () => {
+  const { db } = await shopWithStaff();
+  db.login('2580');
+  assert.throws(() => db.setStaffPin('2580', '2580'), /different/);
+  assert.throws(() => db.setPin('1111', '2580'), /different/);
+  db.setPin('', '2580');
+  assert.strictEqual(db.hasStaffPin(), false);
+  assert.strictEqual(db.authStatus().locked, false);
+});
+
+test('price changes by the owner are written in the diary', async () => {
+  const { db, dress } = await setup();
+  db.saveProduct({ ...db.getProduct(dress), sell_price: 55 });
+  assert.match(db.listActivity()[0].details, /price 60 → 55/);
+});
+
+test('a v0.2 database gains the new columns and keeps its data', async () => {
+  const { db, file, dress } = await setup();
+  db.addStock({ product_id: dress, qty: 3, date: '2026-12-01' });
+  db.recordSale({ items: [{ product_id: dress, qty: 1 }], payment: 'Cash', channel: 'Shop' });
+  const SQLinit = require('sql.js');
+  const SQL = await SQLinit({ wasmBinary: fs.readFileSync(require.resolve('sql.js/dist/sql-wasm.wasm')) });
+  const raw = new SQL.Database(fs.readFileSync(file));
+  raw.exec('DROP VIEW live_returns; DROP VIEW live_sale_items; DROP VIEW live_sales; DROP TABLE activity;');
+  raw.exec('ALTER TABLE sales DROP COLUMN voided_at; ALTER TABLE sales DROP COLUMN voided_by; ALTER TABLE sales DROP COLUMN void_reason; ALTER TABLE sales DROP COLUMN created_by;');
+  fs.writeFileSync(file, Buffer.from(raw.export()));
+  const reopened = await openDatabase(file);
+  assert.strictEqual(reopened.getProduct(dress).in_stock, 2);
+  assert.strictEqual(reopened.dashboard().month.cancelled, 0);
 });

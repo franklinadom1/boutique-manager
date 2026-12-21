@@ -3,7 +3,8 @@ import api from '../api.js';
 
 const FIELDS = [
   ['shop_name', 'Shop name', 'Shown at the top of the menu'],
-  ['owner_name', 'Your name', 'Used in the greeting on the dashboard'],
+  ['owner_name', 'Your name', 'Used in the greeting on the dashboard and in the diary'],
+  ['staff_name', 'Staff member’s name', 'Shown on the sales and deliveries she records'],
   ['currency', 'Currency symbol', 'For example ₦, $, £ or GH₵. Leave empty for none.'],
   ['slow_days', 'Slow mover after (days)', 'Items with no sale for this many days are flagged'],
 ];
@@ -56,6 +57,7 @@ export default function Settings({ settings, reloadSettings }) {
         {dbPath && <div className="sub">Database file: {dbPath}</div>}
       </section>
       <PinSection hasPin={settings.has_pin} onChanged={reloadSettings} />
+      {settings.has_pin && <StaffPinSection hasStaffPin={settings.has_staff_pin} staffName={settings.staff_name} onChanged={reloadSettings} />}
     </div>
   );
 }
@@ -76,7 +78,7 @@ function PinSection({ hasPin, onChanged }) {
     try {
       await api.setPin(turnOff ? '' : next, current);
       setCurrent(''); setNext(''); setAgain('');
-      setMsg({ type: 'success', text: turnOff ? 'PIN turned off.' : hasPin ? 'PIN changed.' : 'PIN turned on. Keep it somewhere safe: without it, sales can’t be deleted.' });
+      setMsg({ type: 'success', text: turnOff ? 'PINs turned off. The app no longer asks for a PIN.' : hasPin ? 'Owner PIN changed.' : 'Owner PIN turned on. Keep it to yourself and write it down somewhere safe. Now set a staff PIN below.' });
       await onChanged();
     } catch (e) {
       setMsg({ type: 'error', text: e.message });
@@ -93,12 +95,12 @@ function PinSection({ hasPin, onChanged }) {
   return (
     <section className="panel">
       <div className="card-head" style={{ marginBottom: 0 }}>
-        <h2>PIN</h2>
+        <h2>Owner PIN</h2>
         <span className={`chip ${hasPin ? 'ok' : 'none'}`}>{hasPin ? 'On' : 'Off'}</span>
       </div>
       <div className="sub" style={{ lineHeight: 1.6 }}>
-        With a PIN, nobody can delete a sale, give a refund or change a delivery without it.
-        Recording sales and stock works as normal.
+        Only you should know this PIN. It is needed to cancel a sale, give a refund, change a delivery,
+        change prices, see the diary and open Settings. Turning it off also turns off the staff PIN.
       </div>
       {msg && <div className={`notice ${msg.type}`} role="status">{msg.text}</div>}
       <div className="form-grid">
@@ -110,6 +112,61 @@ function PinSection({ hasPin, onChanged }) {
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
         <button className="btn primary" onClick={() => submit(false)}>{hasPin ? 'Change PIN' : 'Turn on PIN'}</button>
         {hasPin && <button className="btn" onClick={() => submit(true)} disabled={!current}>Turn off PIN</button>}
+      </div>
+    </section>
+  );
+}
+
+function StaffPinSection({ hasStaffPin, staffName, onChanged }) {
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const [owner, setOwner] = useState('');
+  const [msg, setMsg] = useState(null);
+  const digits = (fn) => (e) => fn(e.target.value.replace(/\D/g, '').slice(0, 6));
+
+  const submit = async (turnOff) => {
+    setMsg(null);
+    if (!turnOff) {
+      if (!/^\d{4,6}$/.test(next)) return setMsg({ type: 'error', text: 'The staff PIN must be 4 to 6 digits.' });
+      if (next !== again) return setMsg({ type: 'error', text: 'The two staff PINs don’t match.' });
+    }
+    if (!owner) return setMsg({ type: 'error', text: 'Enter your owner PIN to confirm.' });
+    try {
+      await api.setStaffPin(turnOff ? '' : next, owner);
+      setNext(''); setAgain(''); setOwner('');
+      setMsg({ type: 'success', text: turnOff ? 'Staff PIN turned off.' : `Staff PIN ${hasStaffPin ? 'changed' : 'turned on'}. Give it to ${staffName || 'your staff'}.` });
+      await onChanged();
+    } catch (e) {
+      setMsg({ type: 'error', text: e.message });
+      setOwner('');
+    }
+  };
+
+  const pinInput = (label, value, onChange) => (
+    <label className="field">{label}
+      <input className="input" type="password" inputMode="numeric" autoComplete="off" value={value} onChange={digits(onChange)} style={{ letterSpacing: '0.3em' }} />
+    </label>
+  );
+
+  return (
+    <section className="panel">
+      <div className="card-head" style={{ marginBottom: 0 }}>
+        <h2>Staff PIN</h2>
+        <span className={`chip ${hasStaffPin ? 'ok' : 'none'}`}>{hasStaffPin ? 'On' : 'Off'}</span>
+      </div>
+      <div className="sub" style={{ lineHeight: 1.6 }}>
+        Give this PIN to {staffName || 'your staff'}. It opens the app to record sales and deliveries, and every sale she records shows her name.
+        It cannot cancel sales, give refunds, change deliveries or prices, or open Settings and the diary.
+      </div>
+      {msg && <div className={`notice ${msg.type}`} role="status">{msg.text}</div>}
+      <div className="form-grid">
+        {pinInput(hasStaffPin ? 'New staff PIN' : 'Staff PIN (4 to 6 digits)', next, setNext)}
+        {pinInput('Type it again', again, setAgain)}
+        {pinInput('Your owner PIN, to confirm', owner, setOwner)}
+      </div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        <button className="btn primary" onClick={() => submit(false)}>{hasStaffPin ? 'Change staff PIN' : 'Turn on staff PIN'}</button>
+        {hasStaffPin && <button className="btn" onClick={() => submit(true)}>Turn off staff PIN</button>}
       </div>
     </section>
   );
